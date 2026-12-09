@@ -79,6 +79,8 @@ def refresh(con: duckdb.DuckDBPyConnection) -> None:
         except Exception:
             pass  # skip malformed files
     _snapshot_mtimes()
+    # The FTS index is a snapshot; rebuild so new sessions are searchable.
+    _create_fts_index(con)
 
 
 def _watermarks(
@@ -641,7 +643,8 @@ def _create_fts_index(con: duckdb.DuckDBPyConnection) -> None:
             SELECT session_id, full_text FROM archive_text
         """)
         con.execute(
-            "PRAGMA create_fts_index('session_full_text', 'session_id', 'full_text')"
+            "PRAGMA create_fts_index("
+            "'session_full_text', 'session_id', 'full_text', overwrite=1)"
         )
     except Exception:
         pass
