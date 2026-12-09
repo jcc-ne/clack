@@ -561,6 +561,15 @@ def load_full_history(con: duckdb.DuckDBPyConnection) -> tuple[int, int]:
     return (sessions, after - before)
 
 
+def delete_session(con: duckdb.DuckDBPyConnection, session_id: str) -> None:
+    """Delete a session's transcript file and drop it from the in-memory data."""
+    for path in SESSIONS_DIR.glob(f"*/{session_id}.jsonl"):
+        path.unlink()
+        _unarchive(con, [str(path)])
+        con.execute("DELETE FROM raw_records WHERE filename = ?", [str(path)])
+        _file_mtimes.pop(str(path), None)
+
+
 def has_archived_sessions(con: duckdb.DuckDBPyConnection) -> bool:
     try:
         return bool(

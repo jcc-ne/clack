@@ -102,3 +102,13 @@ QueryConsole #views-help {
     padding: 0 1;
     color: $text-muted;
 }
+
+ConfirmDelete {
+    align: center middle;
+}
+
+ConfirmDelete > Label {
+    padding: 1 2;
+    border: thick $error;
+    background: $surface;
+}

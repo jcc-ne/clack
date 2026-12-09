@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,9 +13,11 @@ import duckdb
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
+from textual import events
 from textual.binding import Binding
+from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import DataTable, Input, Static
+from textual.widgets import DataTable, Input, Label, Static
 from textual.widgets.data_table import CellDoesNotExist
 
 from clack.github import PRInfo
@@ -22,6 +25,30 @@ from clack.models import SessionSummary
 
 PROJECTS_DIR = Path.home() / ".claude/projects"
 PR_COLUMN_KEY = "pr"
+
+
+class ConfirmDelete(ModalScreen[bool]):
+    BINDINGS = [
+        Binding("y", "dismiss(True)", "Delete"),
+        Binding("n,escape", "dismiss(False)", "Cancel"),
+    ]
+
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self._title = title
+
+    def compose(self) -> ComposeResult:
+        yield Label(f"Delete session '{self._title}'? This cannot be undone.  [y/n]")
+
+
+class SessionTable(DataTable):
+    """DataTable that records when a row selection came from a mouse click."""
+
+    last_click = 0.0
+
+    async def _on_click(self, event: events.Click) -> None:
+        self.last_click = time.monotonic()
+        await super()._on_click(event)
 
 
 class DashboardTab(Widget):
@@ -52,7 +79,7 @@ class DashboardTab(Widget):
 
     def compose(self) -> ComposeResult:
         yield Input(placeholder="/ Search sessions (FTS)...", id="search-input")
-        yield DataTable(id="session-table")
+        yield SessionTable(id="session-table")
         yield Static("Select a session to see details", id="detail-bar")
 
     def on_mount(self) -> None:
@@ -201,7 +228,7 @@ class DashboardTab(Widget):
                 )
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        """Enter pressed — jump to active pane or resume session."""
+        """Enter resumes the session; clicking the highlighted row deletes it."""
         sid = event.row_key.value if event.row_key else None
         if sid is None:
             return
@@ -209,9 +236,37 @@ class DashboardTab(Widget):
         if not session:
             return
 
+        if time.monotonic() - self.query_one(SessionTable).last_click < 0.5:
+            self._confirm_delete(session)
+            return
+
         from clack.tmux import resume_session
 
         resume_session(self.app, session.session_id, session.cwd or ".")
+
+    def _confirm_delete(self, session: SessionSummary) -> None:
+        from clack.db import delete_session
+
+        def on_result(confirmed: bool | None) -> None:
+            if not confirmed or self._db is None:
+                return
+            try:
+                delete_session(self._db, session.session_id)
+            except OSError as e:
+                self.notify(f"Could not delete session: {e}", severity="error")
+                return
+            self.sessions = [
+                s for s in self.sessions if s.session_id != session.session_id
+            ]
+            self.filtered = [
+                s for s in self.filtered if s.session_id != session.session_id
+            ]
+            self._populate_table()
+            self.notify("Session deleted")
+
+        self.app.push_screen(
+            ConfirmDelete(session.title or session.summary[:40]), on_result
+        )
 
     def action_view_dialog(self) -> None:
         sid = self._cursor_session_id()
